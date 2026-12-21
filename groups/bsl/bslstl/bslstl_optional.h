@@ -453,6 +453,19 @@ BSLS_IDENT("$Id: $")
             bsl::allocator_arg_t>::value,                                     \
         optional<t_TYPE> >::type
 
+// Return the specified 'VALUE', the object contained in an expiring 'optional'
+// of the specified 'TYPE', as an rvalue if that 'optional' owns it.  If 'TYPE'
+// is a reference the 'optional' does not own the object, so 'VALUE' must stay
+// an lvalue: moving from it would take from an object that belongs to someone
+// else.  'TYPE&&' says both, by reference collapsing; 'move' does not.
+#ifdef BSLS_COMPILERFEATURES_SUPPORT_RVALUE_REFERENCES
+# define BSLSTL_OPTIONAL_MOVE_CONTAINED(TYPE, VALUE)                          \
+    static_cast<TYPE&&>(VALUE)
+#else
+# define BSLSTL_OPTIONAL_MOVE_CONTAINED(TYPE, VALUE)                          \
+    MoveUtil::move(VALUE)
+#endif
+
 #ifdef BSLS_COMPILERFEATURES_SUPPORT_DEFAULT_TEMPLATE_ARGS
   #define BSLSTL_OPTIONAL_DEFAULT_TEMPLATE_ARG(ARG) = ARG
 #else
@@ -1969,6 +1982,11 @@ namespace bsl {
 
 template <class t_TYPE>
 class optional : public BloombergLP::bslstl::Optional_Base<t_TYPE> {
+
+    // 'std::optional<T&>' exists in C++26, so without this check
+    // 'bsl::optional<T&>' would compile there by inheriting from it, untested.
+    BSLMF_ASSERT(!bsl::is_reference<t_TYPE>::value);
+
   private:
     // PRIVATE TYPES
     typedef BloombergLP::bslstl::Optional_Base<t_TYPE> BaseType;
@@ -3608,7 +3626,7 @@ Optional_Base<t_TYPE, t_USES_BSLMA_ALLOC>::Optional_Base(
 {
     Optional_Base<t_ANY_TYPE>& lvalue = original;
     if (lvalue.has_value()) {
-        emplace(MoveUtil::move(*lvalue));
+        emplace(BSLSTL_OPTIONAL_MOVE_CONTAINED(t_ANY_TYPE, *lvalue));
     }
 }
 
@@ -3624,7 +3642,7 @@ Optional_Base<t_TYPE, t_USES_BSLMA_ALLOC>::Optional_Base(
 {
     Optional_Base<t_ANY_TYPE>& lvalue = original;
     if (lvalue.has_value()) {
-        emplace(MoveUtil::move(*lvalue));
+        emplace(BSLSTL_OPTIONAL_MOVE_CONTAINED(t_ANY_TYPE, *lvalue));
     }
 }
 
@@ -3649,7 +3667,8 @@ Optional_Base<t_TYPE, t_USES_BSLMA_ALLOC>::Optional_Base(
                     std::optional<t_ANY_TYPE>&& original)
 {
     if (original.has_value()) {
-        emplace(std::move(original.value()));
+        emplace(BSLSTL_OPTIONAL_MOVE_CONTAINED(t_ANY_TYPE,
+                                               original.value()));
     }
 }
 # endif  // BSLSTL_OPTIONAL_USES_STD_ALIASES
@@ -3781,7 +3800,7 @@ Optional_Base<t_TYPE, t_USES_BSLMA_ALLOC>::Optional_Base(
 {
     Optional_Base<t_ANY_TYPE>& lvalue = original;
     if (lvalue.has_value()) {
-        emplace(MoveUtil::move(*lvalue));
+        emplace(BSLSTL_OPTIONAL_MOVE_CONTAINED(t_ANY_TYPE, *lvalue));
     }
 }
 
@@ -3812,7 +3831,8 @@ Optional_Base<t_TYPE, t_USES_BSLMA_ALLOC>::Optional_Base(
 : d_allocator(allocator)
 {
     if (original.has_value()) {
-        emplace(std::move(original.value()));
+        emplace(BSLSTL_OPTIONAL_MOVE_CONTAINED(t_ANY_TYPE,
+                                               original.value()));
     }
 }
 # endif  // BSLSTL_OPTIONAL_USES_STD_ALIASES
@@ -4319,7 +4339,8 @@ Optional_Base<t_TYPE, false>::Optional_Base(
                   Optional_Base<t_ANY_TYPE>&& original)
 {
     if (original.has_value()) {
-        this->emplace(std::move(original.value()));
+        this->emplace(BSLSTL_OPTIONAL_MOVE_CONTAINED(t_ANY_TYPE,
+                                               original.value()));
     }
 }
 
@@ -4591,7 +4612,7 @@ Optional_Base<t_TYPE, false>::Optional_Base(
 {
     Optional_Base<t_ANY_TYPE>& lvalue = original;
     if (lvalue.has_value()) {
-        emplace(MoveUtil::move(*lvalue));
+        emplace(BSLSTL_OPTIONAL_MOVE_CONTAINED(t_ANY_TYPE, *lvalue));
     }
 }
 
@@ -5553,7 +5574,8 @@ optional<t_TYPE>::operator=(BSLMF_MOVABLEREF_DEDUCE(optional<t_ANY_TYPE>) rhs)
 {
     BloombergLP::bslstl::Optional_Base<t_ANY_TYPE>& lvalue = rhs;
     if (lvalue.has_value()) {
-        this->assignOrEmplace(MoveUtil::move(*lvalue));
+        this->assignOrEmplace(
+                     BSLSTL_OPTIONAL_MOVE_CONTAINED(t_ANY_TYPE, *lvalue));
     } else {
         this->reset();
     }
@@ -5627,7 +5649,8 @@ BSLSTL_OPTIONAL_ENABLE_ASSIGN_FROM_STD_OPTIONAL(t_TYPE, t_ANY_TYPE)&
 optional<t_TYPE>::operator=(std::optional<t_ANY_TYPE>&& rhs)
 {
     if (rhs.has_value()) {
-        this->assignOrEmplace(std::move(*rhs));
+        this->assignOrEmplace(
+                         BSLSTL_OPTIONAL_MOVE_CONTAINED(t_ANY_TYPE, *rhs));
     } else {
         this->reset();
     }
@@ -6761,6 +6784,7 @@ inline constexpr bool _Is_specialization_v<bsl::optional<_Tp>, std::optional> =
 #undef BSLSTL_OPTIONAL_ENABLE_IF_NOT_ALLOCATOR_TAG
 #undef BSLSTL_OPTIONAL_DEFAULT_TEMPLATE_ARG
 #undef BSLSTL_OPTIONAL_REQUIRES
+#undef BSLSTL_OPTIONAL_MOVE_CONTAINED
 
 #endif // End C++11 code
 

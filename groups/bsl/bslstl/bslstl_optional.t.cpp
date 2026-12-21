@@ -231,6 +231,7 @@ using namespace bsl;
 // [29] INCOMPLETE TYPES
 // [30] `constexpr` FUNCTIONS
 // [31] MONADIC OPERATIONS
+// [32] CONVERSION FROM AN EXPIRING OPTIONAL REFERENCE
 
 // Further, there are a number of behaviors that explicitly should not compile
 // by accident that we will provide tests for.  These tests should fail to
@@ -241,6 +242,7 @@ using namespace bsl;
 // availability of these tests:
 //  #define BSLSTL_OPTIONAL_COMPILE_FAIL_NOT_AN_ALLOCATOR_AWARE_TYPE
 //  #define BSLSTL_OPTIONAL_COMPILE_FAIL_NOT_AN_ALLOCATOR
+//  #define BSLSTL_OPTIONAL_COMPILE_FAIL_REFERENCE_TYPE
 
 // ============================================================================
 //                     STANDARD BSL ASSERT TEST FUNCTION
@@ -14054,6 +14056,130 @@ struct TestDeductionGuides {
 #endif
 
 //=============================================================================
+//              CONVERSION FROM AN EXPIRING OPTIONAL REFERENCE
+//-----------------------------------------------------------------------------
+
+// `std::optional<T&>` arrives with C++26.  There is no `BSLS_LIBRARYFEATURES`
+// macro for it, so the standard library's own feature-test macro is used.
+#if defined(BSLSTL_OPTIONAL_USES_STD_ALIASES)                                 \
+ && defined(__cpp_lib_optional) && __cpp_lib_optional >= 202506L
+# define BSLSTL_OPTIONAL_TEST_STD_OPTIONAL_REFERENCE
+#endif
+
+#ifdef BSLSTL_OPTIONAL_TEST_STD_OPTIONAL_REFERENCE
+
+/// Verify that a `bsl::optional<TYPE>` constructed or assigned from an
+/// expiring `std::optional<TYPE&>` holds a copy of the referent, and that the
+/// referent has not been moved from.  The (template parameter) `TYPE` shall be
+/// constructible from an `int`, and shall provide `data` and `movedFrom`
+/// accessors as `bsltf::MovableTestType` does.
+template <class TYPE>
+void testCase32_convert()
+{
+    typedef bsl::optional<TYPE>  Obj;
+    typedef std::optional<TYPE&> Handle;
+
+    if (veryVerbose) { printf("\tconstruction\n"); }
+    {
+        TYPE   referent(5);
+        Handle handle(referent);
+
+        Obj mX(std::move(handle));  const Obj& X = mX;
+
+        ASSERT(X.has_value());
+        ASSERT(5 == X.value().data());
+        ASSERT(5 == referent.data());
+        ASSERT(MoveState::e_NOT_MOVED == referent.movedFrom());
+        ASSERT(&referent == &*handle);
+    }
+
+    if (veryVerbose) { printf("\tassignment to a disengaged object\n"); }
+    {
+        TYPE   referent(5);
+        Handle handle(referent);
+
+        Obj mX;  const Obj& X = mX;
+        mX = std::move(handle);
+
+        ASSERT(X.has_value());
+        ASSERT(5 == X.value().data());
+        ASSERT(5 == referent.data());
+        ASSERT(MoveState::e_NOT_MOVED == referent.movedFrom());
+    }
+
+    if (veryVerbose) { printf("\tassignment to an engaged object\n"); }
+    {
+        TYPE   referent(5);
+        Handle handle(referent);
+
+        Obj mX(TYPE(7));  const Obj& X = mX;
+        mX = std::move(handle);
+
+        ASSERT(X.has_value());
+        ASSERT(5 == X.value().data());
+        ASSERT(5 == referent.data());
+        ASSERT(MoveState::e_NOT_MOVED == referent.movedFrom());
+    }
+
+    if (veryVerbose) { printf("\ta disengaged source\n"); }
+    {
+        Handle handle;
+
+        Obj mX(std::move(handle));  const Obj& X = mX;
+        ASSERT(!X.has_value());
+
+        Obj mY(TYPE(7));  const Obj& Y = mY;
+        mY = std::move(handle);
+        ASSERT(!Y.has_value());
+    }
+}
+
+/// Verify the same of the allocator-extended constructor, for an
+/// allocator-aware (template parameter) `TYPE`, both when the allocator
+/// supplied is the one the referent uses and when it is a different one.
+template <class TYPE>
+void testCase32_convertWithAllocator()
+{
+    typedef bsl::optional<TYPE>  Obj;
+    typedef std::optional<TYPE&> Handle;
+
+    bslma::TestAllocator oa("object", veryVeryVeryVerbose);
+    bslma::TestAllocator za("other",  veryVeryVeryVerbose);
+
+    if (veryVerbose) { printf("\tthe referent's allocator\n"); }
+    {
+        TYPE   referent(5, &oa);
+        Handle handle(referent);
+
+        Obj mX(bsl::allocator_arg, &oa, std::move(handle));
+        const Obj& X = mX;
+
+        ASSERT(X.has_value());
+        ASSERT(&oa == X.get_allocator().mechanism());
+        ASSERT(5 == X.value().data());
+        ASSERT(5 == referent.data());
+        ASSERT(MoveState::e_NOT_MOVED == referent.movedFrom());
+    }
+
+    if (veryVerbose) { printf("\tanother allocator\n"); }
+    {
+        TYPE   referent(5, &oa);
+        Handle handle(referent);
+
+        Obj mX(bsl::allocator_arg, &za, std::move(handle));
+        const Obj& X = mX;
+
+        ASSERT(X.has_value());
+        ASSERT(&za == X.get_allocator().mechanism());
+        ASSERT(5 == X.value().data());
+        ASSERT(5 == referent.data());
+        ASSERT(MoveState::e_NOT_MOVED == referent.movedFrom());
+    }
+}
+
+#endif  // BSLSTL_OPTIONAL_TEST_STD_OPTIONAL_REFERENCE
+
+//=============================================================================
 //                              MAIN PROGRAM
 //-----------------------------------------------------------------------------
 int main(int argc, char **argv)
@@ -14070,6 +14196,85 @@ int main(int argc, char **argv)
     bsls::ReviewFailureHandlerGuard reviewGuard(&bsls::Review::failByAbort);
 
     switch (test) {  case 0:
+      case 32: {
+        //---------------------------------------------------------------------
+        // TESTING CONVERSION FROM AN EXPIRING OPTIONAL REFERENCE
+        //
+        // In C++26 `std::optional<T&>` refers to an object and does not own
+        // it.  Converting one to a `bsl::optional<T>` therefore has to copy,
+        // whatever the value category of the `std::optional<T&>`.
+        //
+        // Concerns:
+        // 1. Constructing a `bsl::optional<TYPE>` from an rvalue
+        //    `std::optional<TYPE&>` copies the referent and does not move
+        //    from it.
+        //
+        // 2. Assigning an rvalue `std::optional<TYPE&>` to a
+        //    `bsl::optional<TYPE>` copies the referent and does not move from
+        //    it, whether or not the target is engaged.
+        //
+        // 3. The allocator-extended constructor copies the referent, both
+        //    when the allocator supplied is the one the referent uses and
+        //    when it is another.  Note that a type such as `bsl::string`
+        //    carries out a move between different allocators as a copy, so
+        //    for such a type only the first shows a defect in the referent.
+        //
+        // 4. Converting from a disengaged `std::optional<TYPE&>` yields a
+        //    disengaged object.
+        //
+        // 5. `bsl::optional<TYPE&>` cannot be instantiated.
+        //
+        // Plan:
+        // 1. For a type that is not allocator-aware and for one that is,
+        //    each recording whether it has been moved from, create an
+        //    object, refer to it with a `std::optional<TYPE&>`, and convert
+        //    that, as an rvalue, to a `bsl::optional<TYPE>` by construction
+        //    and by assignment.  Verify the value of the result, and that
+        //    the referent has its value and has not been moved from.  Both
+        //    objects use the default allocator, so a move would be observed.
+        //    (C-1..2, C-4)
+        //
+        // 2. For the allocator-aware type, repeat with the allocator-extended
+        //    constructor, supplying the referent's allocator and then
+        //    another.  (C-3)
+        //
+        // 3. Provide a test, disabled by default, that instantiating
+        //    `bsl::optional<int&>` does not compile.  (C-5)
+        //
+        // Testing:
+        //   CONVERSION FROM AN EXPIRING OPTIONAL REFERENCE
+        //---------------------------------------------------------------------
+
+        if (verbose) {
+            printf("\nTESTING CONVERSION FROM AN EXPIRING OPTIONAL REFERENCE"
+                   "\n======================================================"
+                   "\n");
+        }
+
+#ifdef BSLSTL_OPTIONAL_TEST_STD_OPTIONAL_REFERENCE
+        if (verbose) { printf("a type that does not allocate\n"); }
+        testCase32_convert<bsltf::MovableTestType>();
+
+        if (verbose) { printf("a type that allocates\n"); }
+        testCase32_convert<bsltf::MovableAllocTestType>();
+        testCase32_convertWithAllocator<bsltf::MovableAllocTestType>();
+#else
+        if (verbose) {
+            printf("`std::optional<T&>` is not available: nothing to test\n");
+        }
+#endif
+
+//#define BSLSTL_OPTIONAL_COMPILE_FAIL_REFERENCE_TYPE
+#if defined(BSLSTL_OPTIONAL_COMPILE_FAIL_REFERENCE_TYPE)
+        {
+            int                 i = 0;
+            bsl::optional<int&> mX;
+            (void) i;
+            (void) mX;
+            // this should fail to compile (`int&` is a reference type)
+        }
+#endif
+      } break;
       case 31: {
         //---------------------------------------------------------------------
         // TESTING MONADIC OPERATIONS
