@@ -47,6 +47,34 @@ BSLS_IDENT("$Id: $")
 // For allocator-aware types, bsl::optional uses the same allocator for all
 // `value_type` objects it manages during its lifetime.
 //
+///Optional References
+///-------------------
+// In C++17 and later, `bsl::optional<TYPE&>` refers to a `TYPE` object, or to
+// nothing.  It does not own the object and is never allocator-aware, even
+// when `TYPE` is: it constructs no `TYPE`, and so has no use for an
+// allocator.  It holds one pointer and is trivially copyable.
+//
+// * Assignment rebinds: it changes which object is referred to, and never
+//   assigns to the referent.
+// * `const` is shallow, and value category is ignored: every access yields
+//   `TYPE&`.
+// * It cannot be made to refer to a temporary.  In particular a
+//   `bsl::optional<const bsl::string&>` cannot be created from a string
+//   literal or from a `std::string`, each of which would first be converted
+//   to a temporary `bsl::string`.
+// * Converting it to a `bsl::optional<TYPE>` always copies the referent,
+//   whatever the value category of the reference, and the copy uses the
+//   allocator of the new object and not the referent's.
+// * `value_or` returns a new `TYPE`, and so is the one member that accepts an
+//   allocator.
+// * `transform` and `and_then` called on an lvalue `bsl::optional<TYPE>` may
+//   return a reference, giving a `bsl::optional<U&>`.  Called on an rvalue
+//   they may not, since the result could refer into the expiring object.
+// * `hashAppend` is not provided, since comparison is of referents.
+// * It converts to and from the C++26 `std::optional<TYPE&>` but, unlike
+//   `bsl::optional` of a type that does not allocate, does not derive from
+//   it.
+//
 ///Sections:
 ///--------
 // This file is very complex, a navigation map of this file can be obtained by:
@@ -552,6 +580,17 @@ struct Optional_IsBslOptional : bsl::false_type {
 
 template <class t_TYPE>
 struct Optional_IsBslOptional<bsl::optional<t_TYPE> > : bsl::true_type {
+};
+
+/// `type` is the argument of a `bsl::optional`, and `void` for anything else.
+template <class t_TYPE>
+struct Optional_ArgumentOf {
+    typedef void type;
+};
+
+template <class t_TYPE>
+struct Optional_ArgumentOf<bsl::optional<t_TYPE> > {
+    typedef t_TYPE type;
 };
 
                 // =======================================
@@ -1983,8 +2022,10 @@ namespace bsl {
 template <class t_TYPE>
 class optional : public BloombergLP::bslstl::Optional_Base<t_TYPE> {
 
-    // 'std::optional<T&>' exists in C++26, so without this check
-    // 'bsl::optional<T&>' would compile there by inheriting from it, untested.
+    // 'bsl::optional<T&>' is the specialization below, in C++17 and later,
+    // and is not available before that.  'std::optional<T&>' exists in C++26,
+    // so without this check and that specialization it would compile there by
+    // inheriting from it.
     BSLMF_ASSERT(!bsl::is_reference<t_TYPE>::value);
 
   private:
@@ -2626,6 +2667,466 @@ class optional : public BloombergLP::bslstl::Optional_Base<t_TYPE> {
 };
 
 }  // close namespace bsl
+
+// ============================================================================
+//                      Section: Optional Reference
+// ============================================================================
+
+#ifdef BSLSTL_OPTIONAL_USES_STD_ALIASES
+
+// `bsl::optional<t_TYPE&>` refers to an object and does not own it.  It holds
+// a pointer.  It is not allocator-aware, whatever `t_TYPE` is: it constructs
+// no `t_TYPE`, so it has no allocator, no `allocator_type`, and no
+// allocator-extended constructor.  The one operation that takes an allocator
+// is `value_or`, which makes a new `t_TYPE`.  It is provided in C++17 and
+// later, and is the same class in each of those language modes: it does not
+// derive from the C++26 `std::optional<t_TYPE&>`, and converts to and from it
+// instead.
+
+#if defined(__has_builtin)
+# if __has_builtin(__reference_constructs_from_temporary)
+#  define BSLSTL_OPTIONAL_REF_HAS_INTRINSIC
+# endif
+#endif
+
+namespace BloombergLP {
+namespace bslstl {
+
+                    // ===================================
+                    // struct Optional_RefBindsToTemporary
+                    // ===================================
+
+/// `value` is `true` if `t_REF`, a reference, initialized from a `t_FROM`
+/// would bind to a temporary.  An rvalue *wrapper* source is asked about as a
+/// non-reference `t_FROM`, i.e., as a prvalue.  Without the compiler's help
+/// the answer errs toward `true`, which refuses some safe bindings and accepts
+/// no unsafe one that the intrinsic would refuse.
+template <class t_REF, class t_FROM>
+struct Optional_RefBindsToTemporary
+: bsl::integral_constant<
+      bool,
+#ifdef BSLSTL_OPTIONAL_REF_HAS_INTRINSIC
+      __reference_constructs_from_temporary(t_REF, t_FROM)
+#else
+      !(std::is_lvalue_reference_v<t_FROM> &&
+        std::is_convertible_v<std::remove_reference_t<t_FROM> *,
+                              std::remove_reference_t<t_REF> *>)
+#endif
+      > {
+};
+
+                    // ===================================
+                    // class Optional_Base<t_TYPE&, false>
+                    // ===================================
+
+/// The storage and observers of `bsl::optional<t_TYPE&>`.  `const` is shallow
+/// and value category is ignored: every read yields `t_TYPE&`.
+template <class t_TYPE>
+class Optional_Base<t_TYPE&, false> {
+
+    // DATA
+    t_TYPE *d_ptr = nullptr;  // referent (held, not owned)
+
+  protected:
+    // PROTECTED CREATORS
+
+    /// Create a disengaged object.
+    constexpr Optional_Base() noexcept = default;
+
+    // PROTECTED MANIPULATORS
+
+    /// Refer to the specified `object`.
+    constexpr void bind(t_TYPE& object) noexcept
+    {
+        d_ptr = std::addressof(object);
+    }
+
+    /// Refer to nothing.
+    constexpr void unbind() noexcept { d_ptr = nullptr; }
+
+    /// Exchange what this object and the specified `other` refer to.
+    constexpr void swapBinding(Optional_Base& other) noexcept
+    {
+        t_TYPE *tmp = d_ptr;
+        d_ptr       = other.d_ptr;
+        other.d_ptr = tmp;
+    }
+
+  public:
+    // TYPES
+    typedef t_TYPE value_type;
+
+    // ACCESSORS
+
+    /// Return `true` if this object refers to an object, and `false`
+    /// otherwise.
+    constexpr bool has_value() const noexcept { return 0 != d_ptr; }
+
+    /// Return `true` if this object refers to an object, and `false`
+    /// otherwise.
+    constexpr explicit operator bool() const noexcept { return 0 != d_ptr; }
+
+    /// Return a reference to the referent.  The behavior is undefined unless
+    /// this object is engaged.
+    constexpr t_TYPE& operator*() const noexcept
+    {
+        BSLS_ASSERT(d_ptr);
+        return *d_ptr;
+    }
+
+    /// Return the address of the referent.  The behavior is undefined unless
+    /// this object is engaged.
+    constexpr t_TYPE *operator->() const noexcept
+    {
+        BSLS_ASSERT(d_ptr);
+        return d_ptr;
+    }
+
+    /// Return a reference to the referent.  Throw `bsl::bad_optional_access`
+    /// if this object is disengaged.
+    constexpr t_TYPE& value() const
+    {
+        if (!d_ptr) {
+            BSLS_THROW(bsl::bad_optional_access());
+        }
+        return *d_ptr;
+    }
+};
+
+}  // close package namespace
+}  // close enterprise namespace
+
+namespace bsl {
+
+                          // =======================
+                          // class optional<t_TYPE&>
+                          // =======================
+
+template <class t_TYPE>
+class optional<t_TYPE&>
+: public BloombergLP::bslstl::Optional_Base<t_TYPE&, false> {
+
+    // PRIVATE TYPES
+    typedef BloombergLP::bslstl::Optional_Base<t_TYPE&, false> BaseType;
+
+    /// `true` if binding `t_TYPE&` to a `t_FROM` would bind to a temporary.
+    template <class t_FROM>
+    static constexpr bool k_DANGLES =
+        BloombergLP::bslstl::Optional_RefBindsToTemporary<t_TYPE&,
+                                                          t_FROM>::value;
+
+    /// `true` if `t_ANY` is an object to refer to, and not an `optional` of
+    /// this type or a tag.
+    template <class t_ANY>
+    static constexpr bool k_IS_VALUE =
+        !std::is_same_v<std::remove_cv_t<std::remove_reference_t<t_ANY>>,
+                        optional> &&
+        !std::is_same_v<std::remove_cv_t<std::remove_reference_t<t_ANY>>,
+                        bsl::in_place_t> &&
+        !std::is_same_v<std::remove_cv_t<std::remove_reference_t<t_ANY>>,
+                        bsl::allocator_arg_t> &&
+        std::is_constructible_v<t_TYPE&, t_ANY>;
+
+    /// `true` if an `optional` of type `t_OPT` holding `t_ANY` is a source to
+    /// convert from, where `t_FROM` is `t_ANY` qualified as that `optional`.
+    template <class t_OPT, class t_ANY, class t_FROM>
+    static constexpr bool k_IS_SOURCE =
+        !std::is_same_v<std::remove_cv_t<t_TYPE>, t_OPT> &&
+        !std::is_same_v<t_OPT, optional> &&
+        std::is_constructible_v<t_TYPE&, t_FROM>;
+
+    // FRIENDS
+    template <class t_ANY_TYPE> friend class optional;
+
+    // PRIVATE CREATORS
+
+    /// Create an object referring to the result of invoking the specified
+    /// `invocable` with the specified `arg`.
+    template <class t_INVOCABLE, class t_ARG>
+    constexpr optional(BloombergLP::bslstl::Optional_InvokeConstructorTag,
+                       t_INVOCABLE&& invocable,
+                       t_ARG&&       arg)
+    {
+        this->bind(std::invoke(std::forward<t_INVOCABLE>(invocable),
+                               std::forward<t_ARG>(arg)));
+    }
+
+  public:
+    // CREATORS
+
+    /// Create a disengaged object.
+    constexpr optional() noexcept = default;
+    constexpr optional(bsl::nullopt_t) noexcept {}                  // IMPLICIT
+
+    /// Create an object referring to what the specified `original` refers to.
+    constexpr optional(const optional& original) noexcept = default;
+
+    /// Create an object referring to what the specified `arg` binds a
+    /// `t_TYPE&` to.  This constructor does not participate in overload
+    /// resolution if that binding would be to a temporary.
+    template <class t_ARG,
+              std::enable_if_t<std::is_constructible_v<t_TYPE&, t_ARG> &&
+                                   !k_DANGLES<t_ARG>,
+                               int> = 0>
+    constexpr explicit optional(bsl::in_place_t, t_ARG&& arg)
+    {
+        t_TYPE& r(std::forward<t_ARG>(arg));
+        this->bind(r);
+    }
+
+    /// Create an object referring to the specified `object`.  This
+    /// constructor is explicit if `t_ANY` does not convert implicitly to
+    /// `t_TYPE&`, and is deleted if the reference would bind to a temporary.
+    template <class t_ANY,
+              std::enable_if_t<k_IS_VALUE<t_ANY> && !k_DANGLES<t_ANY> &&
+                                   std::is_convertible_v<t_ANY, t_TYPE&>,
+                               int> = 0>
+    constexpr optional(t_ANY&& object)                              // IMPLICIT
+                       noexcept(std::is_nothrow_constructible_v<t_TYPE&,
+                                                                t_ANY>)
+    {
+        t_TYPE& r(std::forward<t_ANY>(object));
+        this->bind(r);
+    }
+
+    template <class t_ANY,
+              std::enable_if_t<k_IS_VALUE<t_ANY> && !k_DANGLES<t_ANY> &&
+                                   !std::is_convertible_v<t_ANY, t_TYPE&>,
+                               long> = 0>
+    constexpr explicit optional(t_ANY&& object)
+                       noexcept(std::is_nothrow_constructible_v<t_TYPE&,
+                                                                t_ANY>)
+    {
+        t_TYPE& r(std::forward<t_ANY>(object));
+        this->bind(r);
+    }
+
+    template <class t_ANY,
+              std::enable_if_t<k_IS_VALUE<t_ANY> && k_DANGLES<t_ANY>, char> =
+                  0>
+    optional(t_ANY&&) = delete;
+
+    // Create an object referring to what the specified `original` holds or
+    // refers to, or a disengaged object if `original` is disengaged.  There
+    // is one set of constructors for each of the four value categories of a
+    // `bsl::optional` and of a `std::optional`: implicit, explicit, and
+    // deleted.  What is asked about is the source's template argument,
+    // qualified as the source is; what is bound is what its accessor yields.
+    // An expiring `optional` that owns its value is therefore refused, and
+    // one that refers to an object passes its referent on.
+
+#define BSLSTL_OPTIONAL_REF_CONVERT(OPT, QUALIFIED, FROM)                     \
+    template <class t_ANY,                                                    \
+              std::enable_if_t<k_IS_SOURCE<OPT<t_ANY>, t_ANY, FROM> &&        \
+                                   !k_DANGLES<FROM> &&                        \
+                                   std::is_convertible_v<FROM, t_TYPE&>,      \
+                               int> = 0>                                      \
+    constexpr optional(QUALIFIED original)                                    \
+                noexcept(std::is_nothrow_constructible_v<t_TYPE&, FROM>)      \
+    {                                                                         \
+        if (original.has_value()) {                                           \
+            t_TYPE& r(*static_cast<QUALIFIED>(original));                     \
+            this->bind(r);                                                    \
+        }                                                                     \
+    }                                                                         \
+    template <class t_ANY,                                                    \
+              std::enable_if_t<k_IS_SOURCE<OPT<t_ANY>, t_ANY, FROM> &&        \
+                                   !k_DANGLES<FROM> &&                        \
+                                   !std::is_convertible_v<FROM, t_TYPE&>,     \
+                               long> = 0>                                     \
+    constexpr explicit optional(QUALIFIED original)                           \
+                noexcept(std::is_nothrow_constructible_v<t_TYPE&, FROM>)      \
+    {                                                                         \
+        if (original.has_value()) {                                           \
+            t_TYPE& r(*static_cast<QUALIFIED>(original));                     \
+            this->bind(r);                                                    \
+        }                                                                     \
+    }                                                                         \
+    template <class t_ANY,                                                    \
+              std::enable_if_t<k_IS_SOURCE<OPT<t_ANY>, t_ANY, FROM> &&        \
+                                   k_DANGLES<FROM>,                           \
+                               char> = 0>                                     \
+    optional(QUALIFIED) = delete;
+
+    BSLSTL_OPTIONAL_REF_CONVERT(bsl::optional, bsl::optional<t_ANY>&, t_ANY&)
+    BSLSTL_OPTIONAL_REF_CONVERT(bsl::optional,
+                                const bsl::optional<t_ANY>&,
+                                const t_ANY&)
+    BSLSTL_OPTIONAL_REF_CONVERT(bsl::optional, bsl::optional<t_ANY>&&, t_ANY)
+    BSLSTL_OPTIONAL_REF_CONVERT(bsl::optional,
+                                const bsl::optional<t_ANY>&&,
+                                const t_ANY)
+    BSLSTL_OPTIONAL_REF_CONVERT(std::optional, std::optional<t_ANY>&, t_ANY&)
+    BSLSTL_OPTIONAL_REF_CONVERT(std::optional,
+                                const std::optional<t_ANY>&,
+                                const t_ANY&)
+    BSLSTL_OPTIONAL_REF_CONVERT(std::optional, std::optional<t_ANY>&&, t_ANY)
+    BSLSTL_OPTIONAL_REF_CONVERT(std::optional,
+                                const std::optional<t_ANY>&&,
+                                const t_ANY)
+#undef BSLSTL_OPTIONAL_REF_CONVERT
+
+    /// Destroy this object.  The referent is not affected.
+    ~optional() = default;
+
+    // MANIPULATORS
+
+    /// Refer to what the specified `rhs` refers to, and return a reference
+    /// providing modifiable access to this object.  Assignment rebinds, and
+    /// never assigns to the referent.  Any other source converts first, so
+    /// there is nothing more to declare, and nothing more to refuse.
+    constexpr optional& operator=(const optional& rhs) noexcept = default;
+
+    /// Refer to nothing, and return a reference providing modifiable access
+    /// to this object.
+    constexpr optional& operator=(bsl::nullopt_t) noexcept
+    {
+        this->unbind();
+        return *this;
+    }
+
+    /// Refer to what the specified `object` binds a `t_TYPE&` to, and return
+    /// that reference.  This function does not participate in overload
+    /// resolution if the binding would be to a temporary.
+    template <class t_ANY,
+              std::enable_if_t<std::is_constructible_v<t_TYPE&, t_ANY> &&
+                                   !k_DANGLES<t_ANY>,
+                               int> = 0>
+    constexpr t_TYPE& emplace(t_ANY&& object)
+                       noexcept(std::is_nothrow_constructible_v<t_TYPE&,
+                                                                t_ANY>)
+    {
+        t_TYPE& r(std::forward<t_ANY>(object));
+        this->bind(r);
+        return r;
+    }
+
+    /// Refer to nothing.
+    constexpr void reset() noexcept { this->unbind(); }
+
+    /// Exchange what this object and the specified `other` refer to.
+    constexpr void swap(optional& other) noexcept { this->swapBinding(other); }
+
+    // ACCESSORS
+
+#if defined(__cpp_lib_optional) && __cpp_lib_optional >= 202506L
+    /// Return a `std::optional<t_TYPE&>` referring to what this object refers
+    /// to.  `bsl::optional<t_TYPE&>` does not derive from that type, since it
+    /// exists only from C++26; it converts instead.
+    constexpr operator std::optional<t_TYPE&>() const noexcept
+    {
+        return this->has_value() ? std::optional<t_TYPE&>(**this)
+                                 : std::optional<t_TYPE&>();
+    }
+#endif
+
+    /// Return a copy of the referent, or the specified `value` converted if
+    /// this object is disengaged.  This never moves from the referent, and so
+    /// never takes its allocator.
+    template <class t_ANY = std::remove_cv_t<t_TYPE>>
+    constexpr std::decay_t<t_TYPE> value_or(t_ANY&& value) const
+    {
+        typedef std::remove_cv_t<t_TYPE> Result;
+        if (this->has_value()) {
+            return Result(**this);                                    // RETURN
+        }
+        return Result(std::forward<t_ANY>(value));
+    }
+
+    /// As above, using the specified `allocator` for the result whichever
+    /// source it has.  This function is provided only if `t_TYPE` is
+    /// allocator-aware.
+    template <class t_ANY = std::remove_cv_t<t_TYPE>,
+              class t_ARG = t_TYPE,
+              std::enable_if_t<
+                  BloombergLP::bslma::UsesBslmaAllocator<t_ARG>::value,
+                  int>    = 0>
+    std::remove_cv_t<t_TYPE> value_or(bsl::allocator_arg_t,
+                                      bsl::allocator<char> allocator,
+                                      t_ANY&&              value) const
+    {
+        typedef BloombergLP::bslma::ConstructionUtil Util;
+        typedef std::remove_cv_t<t_TYPE>             Result;
+        if (this->has_value()) {
+            return Util::make<Result>(allocator, **this);             // RETURN
+        }
+        return Util::make<Result>(allocator, std::forward<t_ANY>(value));
+    }
+
+    /// Return an `optional` holding the result of invoking the specified
+    /// `func` with the referent, or a disengaged one if this object is
+    /// disengaged.  If `func` returns an lvalue the result is an
+    /// `optional` reference.
+    template <class t_FUNC>
+    constexpr auto transform(t_FUNC&& func) const
+    {
+        typedef std::remove_cv_t<std::invoke_result_t<t_FUNC, t_TYPE&>>
+            Result;
+        static_assert(!std::is_same_v<std::remove_cv_t<
+                                          std::remove_reference_t<Result>>,
+                                      nullopt_t>,
+                      "The callable must not return nullopt_t");
+        static_assert(!std::is_same_v<std::remove_cv_t<
+                                          std::remove_reference_t<Result>>,
+                                      in_place_t>,
+                      "The callable must not return in_place_t");
+        static_assert(std::is_object_v<Result> ||
+                          std::is_lvalue_reference_v<Result>,
+                      "The callable must return an object or an lvalue");
+        if (this->has_value()) {
+            return optional<Result>{
+                BloombergLP::bslstl::Optional_InvokeConstructorTag{},
+                std::forward<t_FUNC>(func),
+                **this};                                              // RETURN
+        }
+        return optional<Result>{};
+    }
+
+    /// Return the result of invoking the specified `func` with the referent,
+    /// or a disengaged `optional` of that type if this object is disengaged.
+    template <class t_FUNC>
+    constexpr auto and_then(t_FUNC&& func) const
+    {
+        typedef std::remove_cv_t<
+            std::remove_reference_t<std::invoke_result_t<t_FUNC, t_TYPE&>>>
+            Result;
+        static_assert(
+            BloombergLP::bslstl::Optional_IsBslOptional<Result>::value,
+            "The callable must return bsl::optional");
+        if (this->has_value()) {
+            return Result(
+                std::invoke(std::forward<t_FUNC>(func), **this));     // RETURN
+        }
+        return Result{};
+    }
+
+    /// Return this object if it is engaged, and the result of invoking the
+    /// specified `func` otherwise.
+    template <class t_FUNC>
+    constexpr optional or_else(t_FUNC&& func) const
+    {
+        static_assert(
+            std::is_same_v<std::remove_cv_t<std::remove_reference_t<
+                               std::invoke_result_t<t_FUNC>>>,
+                           optional>,
+            "The callable must return bsl::optional<T&>");
+        if (this->has_value()) {
+            return *this;                                             // RETURN
+        }
+        return std::forward<t_FUNC>(func)();
+    }
+};
+
+/// Not provided: `==` compares referents, so a hash would have to be of the
+/// referent, and would change when someone else modified it.
+template <class t_HASHALG, class t_TYPE>
+void hashAppend(t_HASHALG&, const optional<t_TYPE&>&) = delete;
+
+}  // close namespace bsl
+
+#undef BSLSTL_OPTIONAL_REF_HAS_INTRINSIC
+
+#endif  // BSLSTL_OPTIONAL_USES_STD_ALIASES
 
 // ============================================================================
 //         Section: Type Traits on Allocator-Unaware 'Optional_Base'
@@ -5668,8 +6169,9 @@ constexpr auto optional<t_TYPE>::transform(t_FUNC&& func) &
                   "The callable must not return nullopt_t");
     static_assert(!std::is_same_v<ResultType, in_place_t>,
                   "The callable must not return in_place_t");
-    static_assert(std::is_object_v<ResultType>,
-                  "The callable must return an object type");
+    static_assert(std::is_object_v<ResultType> ||
+                      std::is_lvalue_reference_v<ResultType>,
+                  "The callable must return an object or an lvalue");
 
     if (this->has_value()) {
         using BloombergLP::bslstl::Optional_InvokeConstructorTag;
@@ -5690,8 +6192,9 @@ constexpr auto optional<t_TYPE>::transform(t_FUNC&& func) const &
                   "The callable must not return nullopt_t");
     static_assert(!std::is_same_v<ResultType, in_place_t>,
                   "The callable must not return in_place_t");
-    static_assert(std::is_object_v<ResultType>,
-                  "The callable must return an object type");
+    static_assert(std::is_object_v<ResultType> ||
+                      std::is_lvalue_reference_v<ResultType>,
+                  "The callable must return an object or an lvalue");
 
     if (this->has_value()) {
         using BloombergLP::bslstl::Optional_InvokeConstructorTag;
@@ -5713,7 +6216,8 @@ constexpr auto optional<t_TYPE>::transform(t_FUNC&& func) &&
     static_assert(!std::is_same_v<ResultType, in_place_t>,
                   "The callable must not return in_place_t");
     static_assert(std::is_object_v<ResultType>,
-                  "The callable must return an object type");
+                  "The callable must return an object type: a reference could "
+                  "refer into this expiring optional");
 
     if (this->has_value()) {
         using BloombergLP::bslstl::Optional_InvokeConstructorTag;
@@ -5735,7 +6239,8 @@ constexpr auto optional<t_TYPE>::transform(t_FUNC&& func) const &&
     static_assert(!std::is_same_v<ResultType, in_place_t>,
                   "The callable must not return in_place_t");
     static_assert(std::is_object_v<ResultType>,
-                  "The callable must return an object type");
+                  "The callable must return an object type: a reference could "
+                  "refer into this expiring optional");
 
     if (this->has_value()) {
         using BloombergLP::bslstl::Optional_InvokeConstructorTag;
@@ -5842,6 +6347,11 @@ constexpr auto optional<t_TYPE>::and_then(t_FUNC&& func) &&
     using ::BloombergLP::bslstl::Optional_IsBslOptional;
     static_assert(Optional_IsBslOptional<ResultType>::value,
                   "The callable must return bsl::optional");
+    static_assert(!std::is_reference_v<
+                      typename BloombergLP::bslstl::
+                                      Optional_ArgumentOf<ResultType>::type>,
+                  "The callable must not return optional<U&>: it could refer "
+                  "into this expiring optional");
 
     if (this->has_value()) {
         return std::invoke(std::forward<t_FUNC>(func), std::move(**this));
@@ -5858,6 +6368,11 @@ constexpr auto optional<t_TYPE>::and_then(t_FUNC&& func) const &&
     using ::BloombergLP::bslstl::Optional_IsBslOptional;
     static_assert(Optional_IsBslOptional<ResultType>::value,
                   "The callable must return bsl::optional");
+    static_assert(!std::is_reference_v<
+                      typename BloombergLP::bslstl::
+                                      Optional_ArgumentOf<ResultType>::type>,
+                  "The callable must not return optional<U&>: it could refer "
+                  "into this expiring optional");
 
     if (this->has_value()) {
         return std::invoke(std::forward<t_FUNC>(func), std::move(**this));
