@@ -15,6 +15,7 @@ Each section is one question, headed by a short name that other notes can link t
 | --- | --- |
 | Do not move from the referent of an expiring optional reference | The fix described in [accidental-cpp26](#accidental-cpp26), with test case 32. It stands on its own. |
 | Add `bsl::optional<T&>`, which refers and never owns | The specialization, in `bslstl_optional.h`, with test case 33. |
+| Regenerate `bslstl_optional_cpp03.h` | The generated header, for the two commits together: see [generated-cpp03-header](#generated-cpp03-header). |
 | These notes | This directory. It is not meant to go upstream. |
 
 Everything is in `groups/bsl/bslstl/bslstl_optional.h` and its test driver.
@@ -89,7 +90,7 @@ Recommended: yes.
 The specialization needs review that the fix does not.
 The first commit on this branch was made so that it can be taken alone.
 
-**What it would still need.** `bslstl_optional_cpp03.h` regenerated: see [generated-cpp03-header](#generated-cpp03-header).
+**What it would still need.** `bslstl_optional_cpp03.h` regenerated for that commit alone: see [generated-cpp03-header](#generated-cpp03-header).
 
 ## reference-allocator-awareness
 
@@ -276,14 +277,19 @@ An earlier draft that made `pmr::optional` a conditional alias was withdrawn.
 
 **Question.** Is `bslstl_optional_cpp03.h` in step with `bslstl_optional.h`?
 
-**Status.** OPEN: no.
-It has not been regenerated on this branch.
+**Status.** Yes at the tip of the branch, as of 2026-12-20.
+OPEN for the fix taken alone.
 
 **Decided by.** Nobody yet.
 
-Both commits change only code that is compiled in C++11 and later, so a C++03 build behaves as it did before them.
-The generated header must still be regenerated with `sim_cpp11_features` before either commit goes upstream.
-The move in the fix is written as a macro with a C++03 form for that reason.
+The header was regenerated once, from the source as it is after both commits, with `sim_cpp11_features.py` from `bde-tools` at `2867642`.
+Apart from the generation date, every difference from the header it replaces answers a change to the source, except one line of the tool's own description, which now names the program `.py` where it said `.pl`.
+
+The fix and the specialization are separate commits, and the generated header is a third.
+So neither of the first two has a generated header that matches it, and if the fix goes upstream alone the header has to be regenerated from that commit.
+The move in the fix is written as a macro with a C++03 form for the generated header's sake.
+
+In C++03 nothing an existing program does is changed: the specialization is inside a C++17 condition, and `bsl::optional<T&>` did not compile there before.
 
 ## What was run
 
@@ -296,24 +302,26 @@ All with the branch's header, unless it says otherwise.
 | Cases 31 to 33 under ASan and UBSan, GCC 16.2, C++17 and C++26 | pass |
 | Case 32 against the unpatched header, GCC 16.2, C++26 | fails, 14 checks |
 | Cases 32 and 33 with the bare move put back, GCC 16.2 | case 33 fails in C++17 and C++26; case 32 fails in C++26 |
+| The driver, cases 1 to 33, GCC 16.2 in C++03, with the regenerated header | all pass; 32 and 33 have nothing to test there |
 | The driver, compile only, GCC 16.2, C++11 and C++14 | compiles |
 | `bsl::optional<int&>` in C++14 | refused by the assertion |
 | `bdlb_nullablevalue` driver, compile only, GCC 16.2, C++17 and C++26 | compiles |
 | A small use of `bsl::optional<T&>` with `-Wall -Wextra -Wpedantic`, GCC 16.2 and Clang 23, C++17 | no warning from this component |
 | `owning_reference.example.cpp`, GCC 16.2 in C++17 and C++26, Clang 23 in C++26 | same output from all three; `getOr` is a heap-use-after-free under ASan |
 
-The driver was linked against `bsl` objects compiled from `1ff966dbc8`, three commits before the base of this branch.
+In C++17 and later the driver was linked against `bsl` objects compiled from `1ff966dbc8`, three commits before the base of this branch.
 In `bsl` those commits remove two macros from `bslmf` headers and change nothing else.
+The C++03 objects were compiled from this branch.
 
 Earlier, on a prototype of the same code kept outside this repository, the constraints were compiled with GCC 11 to 17 and Clang 17, 18, 20, 23 and 24, in the C++17 to C++26 modes each supports.
 That has not been repeated on this branch.
 
 ## What is not done
 
-- `bslstl_optional_cpp03.h` is not regenerated: [generated-cpp03-header](#generated-cpp03-header).
+- The first two commits do not each carry a matching `bslstl_optional_cpp03.h`: [generated-cpp03-header](#generated-cpp03-header).
 - The members of `bsl::optional<T&>` are defined in the class, which is not BDE form.
 - MSVC has not been tried at all.
-- C++03 has not been built, and C++11 and C++14 were compiled and not run.
+- C++11 and C++14 were compiled and not run.
 - `bdlat` support, and iteration over the optional as a range, are not provided.
 - The conversion from `bdlb::NullableValueRef` in [nullable-value-ref](#nullable-value-ref) is not provided.
 - The BDE CMake build was not used; the driver was compiled directly.
