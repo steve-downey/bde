@@ -11,6 +11,7 @@
 
 #include <bslstl_compare.h>
 #include <bslstl_string.h>
+#include <bslstl_vector.h>
 
 #include <bsla_maybeunused.h>
 
@@ -38,6 +39,8 @@
 #include <bsltf_simpletesttype.h>
 #include <bsltf_templatetestfacility.h>
 #include <bsltf_testvaluesarray.h>
+
+#include <string>  // `std::string`, which an optional reference must refuse
 
 // A list of disabled tests :
 //
@@ -231,6 +234,8 @@ using namespace bsl;
 // [29] INCOMPLETE TYPES
 // [30] `constexpr` FUNCTIONS
 // [31] MONADIC OPERATIONS
+// [32] CONVERSION FROM AN EXPIRING OPTIONAL REFERENCE
+// [33] OPTIONAL REFERENCE
 
 // Further, there are a number of behaviors that explicitly should not compile
 // by accident that we will provide tests for.  These tests should fail to
@@ -241,6 +246,7 @@ using namespace bsl;
 // availability of these tests:
 //  #define BSLSTL_OPTIONAL_COMPILE_FAIL_NOT_AN_ALLOCATOR_AWARE_TYPE
 //  #define BSLSTL_OPTIONAL_COMPILE_FAIL_NOT_AN_ALLOCATOR
+//  #define BSLSTL_OPTIONAL_COMPILE_FAIL_REFERENCE_TYPE
 
 // ============================================================================
 //                     STANDARD BSL ASSERT TEST FUNCTION
@@ -14054,6 +14060,432 @@ struct TestDeductionGuides {
 #endif
 
 //=============================================================================
+//              CONVERSION FROM AN EXPIRING OPTIONAL REFERENCE
+//-----------------------------------------------------------------------------
+
+// `std::optional<T&>` arrives with C++26.  There is no `BSLS_LIBRARYFEATURES`
+// macro for it, so the standard library's own feature-test macro is used.
+#if defined(BSLSTL_OPTIONAL_USES_STD_ALIASES)                                 \
+ && defined(__cpp_lib_optional) && __cpp_lib_optional >= 202506L
+# define BSLSTL_OPTIONAL_TEST_STD_OPTIONAL_REFERENCE
+#endif
+
+#ifdef BSLSTL_OPTIONAL_USES_STD_ALIASES
+
+/// Verify that a `bsl::optional<TYPE>` constructed or assigned from an
+/// expiring object of the (template parameter) type `HANDLE`, which is an
+/// optional reference to `TYPE`, holds a copy of the referent, and that the
+/// referent has not been moved from.  The (template parameter) `TYPE` shall be
+/// constructible from an `int`, and shall provide `data` and `movedFrom`
+/// accessors as `bsltf::MovableTestType` does.
+template <class TYPE, class HANDLE>
+void testCase32_convert()
+{
+    typedef bsl::optional<TYPE> Obj;
+    typedef HANDLE              Handle;
+
+    if (veryVerbose) { printf("\tconstruction\n"); }
+    {
+        TYPE   referent(5);
+        Handle handle(referent);
+
+        Obj mX(std::move(handle));  const Obj& X = mX;
+
+        ASSERT(X.has_value());
+        ASSERT(5 == X.value().data());
+        ASSERT(5 == referent.data());
+        ASSERT(MoveState::e_NOT_MOVED == referent.movedFrom());
+        ASSERT(&referent == &*handle);
+    }
+
+    if (veryVerbose) { printf("\tassignment to a disengaged object\n"); }
+    {
+        TYPE   referent(5);
+        Handle handle(referent);
+
+        Obj mX;  const Obj& X = mX;
+        mX = std::move(handle);
+
+        ASSERT(X.has_value());
+        ASSERT(5 == X.value().data());
+        ASSERT(5 == referent.data());
+        ASSERT(MoveState::e_NOT_MOVED == referent.movedFrom());
+    }
+
+    if (veryVerbose) { printf("\tassignment to an engaged object\n"); }
+    {
+        TYPE   referent(5);
+        Handle handle(referent);
+
+        Obj mX(TYPE(7));  const Obj& X = mX;
+        mX = std::move(handle);
+
+        ASSERT(X.has_value());
+        ASSERT(5 == X.value().data());
+        ASSERT(5 == referent.data());
+        ASSERT(MoveState::e_NOT_MOVED == referent.movedFrom());
+    }
+
+    if (veryVerbose) { printf("\ta disengaged source\n"); }
+    {
+        Handle handle;
+
+        Obj mX(std::move(handle));  const Obj& X = mX;
+        ASSERT(!X.has_value());
+
+        Obj mY(TYPE(7));  const Obj& Y = mY;
+        mY = std::move(handle);
+        ASSERT(!Y.has_value());
+    }
+}
+
+/// Verify the same of the allocator-extended constructor, for an
+/// allocator-aware (template parameter) `TYPE`, both when the allocator
+/// supplied is the one the referent uses and when it is a different one.
+template <class TYPE, class HANDLE>
+void testCase32_convertWithAllocator()
+{
+    typedef bsl::optional<TYPE> Obj;
+    typedef HANDLE              Handle;
+
+    bslma::TestAllocator oa("object", veryVeryVeryVerbose);
+    bslma::TestAllocator za("other",  veryVeryVeryVerbose);
+
+    if (veryVerbose) { printf("\tthe referent's allocator\n"); }
+    {
+        TYPE   referent(5, &oa);
+        Handle handle(referent);
+
+        Obj mX(bsl::allocator_arg, &oa, std::move(handle));
+        const Obj& X = mX;
+
+        ASSERT(X.has_value());
+        ASSERT(&oa == X.get_allocator().mechanism());
+        ASSERT(5 == X.value().data());
+        ASSERT(5 == referent.data());
+        ASSERT(MoveState::e_NOT_MOVED == referent.movedFrom());
+    }
+
+    if (veryVerbose) { printf("\tanother allocator\n"); }
+    {
+        TYPE   referent(5, &oa);
+        Handle handle(referent);
+
+        Obj mX(bsl::allocator_arg, &za, std::move(handle));
+        const Obj& X = mX;
+
+        ASSERT(X.has_value());
+        ASSERT(&za == X.get_allocator().mechanism());
+        ASSERT(5 == X.value().data());
+        ASSERT(5 == referent.data());
+        ASSERT(MoveState::e_NOT_MOVED == referent.movedFrom());
+    }
+}
+
+#endif  // BSLSTL_OPTIONAL_USES_STD_ALIASES
+
+//=============================================================================
+//                            OPTIONAL REFERENCE
+//-----------------------------------------------------------------------------
+
+#ifdef BSLSTL_OPTIONAL_USES_STD_ALIASES
+
+namespace TestCase33 {
+
+typedef bsl::string             S;
+typedef bsl::optional<S>        OptS;
+typedef bsl::optional<S&>       RefS;
+typedef bsl::optional<const S&> CRefS;
+
+/// A hashing algorithm, to ask whether `hashAppend` accepts a type.
+struct HashAlgorithm {
+    typedef int result_type;
+    void operator()(const void *, size_t) {}
+    result_type computeHash() { return 0; }
+};
+
+template <class TYPE, class = void>
+struct IsHashable : bsl::false_type {
+};
+
+template <class TYPE>
+struct IsHashable<TYPE,
+                  std::void_t<decltype(hashAppend(
+                                           std::declval<HashAlgorithm&>(),
+                                           std::declval<const TYPE&>()))> >
+: bsl::true_type {
+};
+
+// Not allocator-aware, whatever the referent is.
+static_assert( bslma::UsesBslmaAllocator<OptS>::value);
+static_assert(!bslma::UsesBslmaAllocator<RefS>::value);
+static_assert(!bslmf::UsesAllocatorArgT<RefS>::value);
+static_assert(!bsl::uses_allocator<RefS, bsl::allocator<char> >::value);
+static_assert(!std::is_constructible_v<RefS,
+                                       bsl::allocator_arg_t,
+                                       bsl::allocator<char>,
+                                       S&>);
+static_assert(sizeof(RefS) == sizeof(S *));
+static_assert(std::is_trivially_copyable_v<RefS>);
+static_assert(std::is_trivially_destructible_v<RefS>);
+static_assert(bslmf::IsBitwiseMoveable<RefS>::value);
+static_assert(bslmf::IsBitwiseCopyable<RefS>::value);
+
+// Lend: from an lvalue, or from a handle in any value category.
+static_assert( std::is_convertible_v<S&, RefS>);
+static_assert( std::is_convertible_v<OptS&, RefS>);
+static_assert( std::is_convertible_v<const OptS&, CRefS>);
+static_assert( std::is_convertible_v<RefS, CRefS>);
+static_assert( std::is_convertible_v<const RefS, CRefS>);
+static_assert( std::is_convertible_v<std::optional<int>&,
+                                     bsl::optional<int&> >);
+
+// Constness narrows and never widens.
+static_assert(!std::is_constructible_v<RefS, const S&>);
+static_assert(!std::is_constructible_v<RefS, const OptS&>);
+static_assert(!std::is_constructible_v<RefS, CRefS>);
+
+// An owner on its way out cannot lend.
+static_assert(!std::is_constructible_v<CRefS, S>);
+static_assert(!std::is_constructible_v<CRefS, OptS>);
+static_assert(!std::is_constructible_v<CRefS, const OptS>);
+static_assert(!std::is_constructible_v<CRefS, std::optional<S> >);
+static_assert(!std::is_assignable_v<CRefS&, S>);
+static_assert(!std::is_assignable_v<CRefS&, OptS>);
+
+// Neither can a conversion, which would be a temporary having the default
+// allocator: literals, and the other string type, even as lvalues.
+static_assert(!std::is_constructible_v<CRefS, const char *>);
+static_assert(!std::is_constructible_v<CRefS, const char (&)[2]>);
+static_assert(!std::is_constructible_v<CRefS, std::string&>);
+static_assert(!std::is_constructible_v<CRefS, std::optional<std::string>&>);
+static_assert(!std::is_constructible_v<bsl::optional<const long&>, int&>);
+
+// A handle is not hashed; an owner is.
+static_assert( IsHashable<bsl::optional<int> >::value);
+static_assert(!IsHashable<bsl::optional<int&> >::value);
+
+struct Employee {
+    S   d_name;
+    int d_id;
+};
+
+void run()
+{
+    const char *LONG = "long enough to be on the heap, whatever the capacity";
+
+    bslma::TestAllocator da("default", veryVeryVeryVerbose);
+    bslma::TestAllocator oa("object",  veryVeryVeryVerbose);
+    bslma::TestAllocator za("other",   veryVeryVeryVerbose);
+
+    bslma::DefaultAllocatorGuard guard(&da);
+
+    if (veryVerbose) { printf("\tlending\n"); }
+    {
+        S    s(LONG, &oa);
+        OptS owner(bsl::allocator_arg, &oa, LONG);
+
+        const bsls::Types::Int64 numBlocks = oa.numBlocksTotal();
+
+        RefS  r(s), fromOwner(owner), copy(r);
+        CRefS c(r), viaMove(std::move(r));
+
+        ASSERT(&*r == &s);
+        ASSERT(&*copy == &s);
+        ASSERT(&*c == &s);
+        ASSERT(&*viaMove == &s);
+        ASSERT(&*fromOwner == &*owner);
+
+        r = fromOwner;                        // rebinds
+        ASSERT(&*r == &*owner);
+        ASSERT(s == LONG);
+
+        r = bsl::nullopt;
+        ASSERT(!r);
+        ASSERT(owner.has_value());
+
+        r = s;
+        r.swap(fromOwner);
+        ASSERT(&*r == &*owner);
+        ASSERT(&*fromOwner == &s);
+
+        RefS none(bsl::nullopt);
+        ASSERT(!none);
+
+        // Nothing was allocated, and the handle has the referent's allocator
+        // only in the sense that the referent can be asked for it.
+
+        ASSERT(numBlocks == oa.numBlocksTotal());
+        ASSERT(0 == da.numBlocksTotal());
+        ASSERT(&oa == r->get_allocator().mechanism());
+    }
+
+    if (veryVerbose) { printf("\towning from a handle\n"); }
+    {
+        S s(LONG, &oa);
+
+        OptS dflt{RefS(s)};
+        ASSERT(&da == dflt.get_allocator().mechanism());
+        ASSERT(&da == dflt->get_allocator().mechanism());
+
+        OptS named(bsl::allocator_arg, &za, RefS(s));
+        ASSERT(&za == named->get_allocator().mechanism());
+
+        OptS same(bsl::allocator_arg, &oa, RefS(s));  // equal: could steal
+        ASSERT(&oa == same->get_allocator().mechanism());
+        ASSERT(*same == LONG);
+
+        OptS target(bsl::allocator_arg, &oa);
+        target = RefS(s);
+        ASSERT(&oa == target->get_allocator().mechanism());
+        ASSERT(*target == LONG);
+
+        OptS empty(bsl::allocator_arg, &za, RefS());
+        ASSERT(!empty);
+        ASSERT(&za == empty.get_allocator().mechanism());
+
+        bsl::optional<const S> constant{RefS(s)};
+        ASSERT(&da == constant->get_allocator().mechanism());
+
+        ASSERT(s == LONG);
+    }
+
+    if (veryVerbose) { printf("\tgiving an owner, for contrast\n"); }
+    {
+        OptS owner(bsl::allocator_arg, &oa, LONG);
+        OptS taken(std::move(owner));
+        ASSERT(&oa == taken.get_allocator().mechanism());
+    }
+
+    if (veryVerbose) { printf("\t`value_or`\n"); }
+    {
+        S    s(LONG, &oa);
+        RefS r(s), none;
+
+        ASSERT(&da == r.value_or("x").get_allocator().mechanism());
+        ASSERT(S(std::move(r).value_or("x")) == LONG);
+        ASSERT(s == LONG);
+
+        ASSERT(&za == r.value_or(bsl::allocator_arg, &za, "x")
+                                               .get_allocator().mechanism());
+        ASSERT(&za == none.value_or(bsl::allocator_arg, &za, s)
+                                               .get_allocator().mechanism());
+
+        // Without an allocator argument the allocator of the result depends
+        // on the state, as it does for the primary template.
+
+        ASSERT(&za == none.value_or(S("x", &za)).get_allocator().mechanism());
+        ASSERT(&da == r.value_or(S("x", &za)).get_allocator().mechanism());
+    }
+
+    if (veryVerbose) { printf("\tin a container\n"); }
+    {
+        S s(LONG, &oa);
+
+        bsl::vector<RefS> v(&za);
+        v.push_back(RefS(s));
+        v.emplace_back(s);
+        v.resize(5);
+        ASSERT(&*v[0] == &s);
+        ASSERT(&*v[1] == &s);
+        ASSERT(!v[4]);
+
+        bsl::vector<OptS> w(&za);
+        w.push_back(OptS(v[0]));
+        w.emplace_back(v[1]);
+        ASSERT(&za == w[0]->get_allocator().mechanism());
+        ASSERT(&za == w[1]->get_allocator().mechanism());
+        ASSERT(s == LONG);
+    }
+
+    if (veryVerbose) { printf("\tmonadic operations\n"); }
+    {
+        Employee                 e = {S(LONG, &oa), 7};
+        bsl::optional<Employee&> r(e);
+
+        bsl::optional<S&> name = r.transform(&Employee::d_name);
+        ASSERT(&*name == &e.d_name);
+
+        bsl::optional<Employee> owner(e);
+        ASSERT(&*owner.transform(&Employee::d_name) == &owner->d_name);
+
+        OptS up = name.transform([&](S& x) { return S(x, &za); });
+        ASSERT(&za == up.get_allocator().mechanism());
+
+        // A generic callable is handed an lvalue, even by an expiring handle.
+
+        S took = *bsl::optional<S&>(name).transform(
+            [](auto&& x) { return S(std::forward<decltype(x)>(x)); });
+        ASSERT(took == LONG);
+        ASSERT(e.d_name == LONG);
+
+        ASSERT(&e.d_id == &*r.and_then([](Employee& x) {
+            return bsl::optional<int&>(x.d_id);
+        }));
+        ASSERT(&e.d_name == &*bsl::optional<S&>().or_else([&] {
+            return name;
+        }));
+    }
+
+    if (veryVerbose) { printf("\tcomparison\n"); }
+    {
+        S s(LONG, &oa), t(LONG, &za);
+
+        ASSERT(RefS(s) == RefS(t));
+        ASSERT(RefS(s) == OptS(t));
+        ASSERT(RefS(s) == t);
+        ASSERT(RefS() == bsl::nullopt);
+        ASSERT(RefS(s) != RefS());
+    }
+
+    if (veryVerbose) { printf("\tscalars, `o = {}`, and `value`\n"); }
+    {
+        int i = 1, j = 2;
+
+        bsl::optional<int&> o(i);
+        o = j;
+        ASSERT(&*o == &j);
+        ASSERT(1 == i);
+
+        o = {};
+        ASSERT(!o);
+
+#ifdef BDE_BUILD_TARGET_EXC
+        bool threw = false;
+        try {
+            (void) o.value();
+        }
+        catch (const bsl::bad_optional_access&) {
+            threw = true;
+        }
+        ASSERT(threw);
+#endif
+
+        o.emplace(i) = 5;
+        ASSERT(5 == i);
+    }
+
+#ifdef BSLSTL_OPTIONAL_TEST_STD_OPTIONAL_REFERENCE
+    if (veryVerbose) { printf("\t`std::optional<T&>`\n"); }
+    {
+        S                 s(LONG, &oa);
+        std::optional<S&> h(s);
+        RefS              r(h);
+        std::optional<S&> back(r);
+        auto              f = [](std::optional<S&> p) { return &*p; };
+
+        ASSERT(&*r == &s);
+        ASSERT(&*back == &s);
+        ASSERT(f(r) == &s);
+    }
+#endif
+}
+
+}  // close namespace TestCase33
+
+#endif  // BSLSTL_OPTIONAL_USES_STD_ALIASES
+
+//=============================================================================
 //                              MAIN PROGRAM
 //-----------------------------------------------------------------------------
 int main(int argc, char **argv)
@@ -14070,6 +14502,175 @@ int main(int argc, char **argv)
     bsls::ReviewFailureHandlerGuard reviewGuard(&bsls::Review::failByAbort);
 
     switch (test) {  case 0:
+      case 33: {
+        //---------------------------------------------------------------------
+        // TESTING OPTIONAL REFERENCE
+        //
+        // In C++17 and later `bsl::optional<TYPE&>` refers to an object that
+        // it does not own.
+        //
+        // Concerns:
+        // 1. `bsl::optional<TYPE&>` is not allocator-aware, whatever `TYPE`
+        //    is, holds one pointer, and is trivially copyable.
+        //
+        // 2. It can be created from an lvalue, from an lvalue `optional` that
+        //    owns its value, and from an optional reference in any value
+        //    category.  Creating and copying one allocates nothing.
+        //
+        // 3. It cannot be created from anything that would leave it referring
+        //    to a temporary: an rvalue, an expiring `optional` that owns its
+        //    value, or an object that would first be converted, such as a
+        //    string literal or a `std::string` for `const bsl::string&`.
+        //
+        // 4. It cannot be created from a source that would remove `const`.
+        //
+        // 5. Assignment rebinds, and never assigns to the referent.
+        //
+        // 6. Converting one to a `bsl::optional<TYPE>` copies the referent,
+        //    in any value category, even when the allocators are equal.  The
+        //    result uses the allocator supplied, or the default allocator,
+        //    and never the referent's.
+        //
+        // 7. `value_or` copies, and uses the allocator supplied if there is
+        //    one.
+        //
+        // 8. A container supplies its allocator to elements that own their
+        //    value and not to optional references.
+        //
+        // 9. `transform` returns an optional reference when the callable
+        //    returns an lvalue, and hands a generic callable an lvalue even
+        //    when the optional reference is expiring.  `and_then` and
+        //    `or_else` behave as for the primary template.
+        //
+        //10. Comparison is of referents, and `hashAppend` is not provided.
+        //
+        //11. Where the standard library has `std::optional<TYPE&>`,
+        //    `bsl::optional<TYPE&>` converts to and from it.
+        //
+        // Plan:
+        // 1. Verify the traits and the constraints at compile time.
+        //    (C-1, C-3..4, C-10)
+        //
+        // 2. Using a `bsl::string` long enough to allocate, and three test
+        //    allocators, one of them installed as the default, exercise each
+        //    operation and verify which object is referred to, that the
+        //    referent keeps its value, and which allocator each new object
+        //    has.  (C-2, C-5..11)
+        //
+        // 3. Using the types of case 32, which record being moved from,
+        //    convert an expiring `bsl::optional<TYPE&>` to a
+        //    `bsl::optional<TYPE>`.  (C-6)
+        //
+        // Testing:
+        //   OPTIONAL REFERENCE
+        //---------------------------------------------------------------------
+
+        if (verbose) {
+            printf("\nTESTING OPTIONAL REFERENCE"
+                   "\n==========================\n");
+        }
+
+#ifdef BSLSTL_OPTIONAL_USES_STD_ALIASES
+        TestCase33::run();
+
+        typedef bsltf::MovableTestType      Plain;
+        typedef bsltf::MovableAllocTestType Alloc;
+
+        if (verbose) { printf("converting, a type that does not allocate\n"); }
+        testCase32_convert<Plain, bsl::optional<Plain&> >();
+
+        if (verbose) { printf("converting, a type that allocates\n"); }
+        testCase32_convert<Alloc, bsl::optional<Alloc&> >();
+        testCase32_convertWithAllocator<Alloc, bsl::optional<Alloc&> >();
+#else
+        if (verbose) {
+            printf("an optional reference is provided only from C++17\n");
+        }
+#endif
+      } break;
+      case 32: {
+        //---------------------------------------------------------------------
+        // TESTING CONVERSION FROM AN EXPIRING OPTIONAL REFERENCE
+        //
+        // In C++26 `std::optional<T&>` refers to an object and does not own
+        // it.  Converting one to a `bsl::optional<T>` therefore has to copy,
+        // whatever the value category of the `std::optional<T&>`.
+        //
+        // Concerns:
+        // 1. Constructing a `bsl::optional<TYPE>` from an rvalue
+        //    `std::optional<TYPE&>` copies the referent and does not move
+        //    from it.
+        //
+        // 2. Assigning an rvalue `std::optional<TYPE&>` to a
+        //    `bsl::optional<TYPE>` copies the referent and does not move from
+        //    it, whether or not the target is engaged.
+        //
+        // 3. The allocator-extended constructor copies the referent, both
+        //    when the allocator supplied is the one the referent uses and
+        //    when it is another.  Note that a type such as `bsl::string`
+        //    carries out a move between different allocators as a copy, so
+        //    for such a type only the first shows a defect in the referent.
+        //
+        // 4. Converting from a disengaged `std::optional<TYPE&>` yields a
+        //    disengaged object.
+        //
+        // 5. Before C++17, where the specialization for a reference is not
+        //    provided, `bsl::optional<TYPE&>` cannot be instantiated.
+        //
+        // Plan:
+        // 1. For a type that is not allocator-aware and for one that is,
+        //    each recording whether it has been moved from, create an
+        //    object, refer to it with a `std::optional<TYPE&>`, and convert
+        //    that, as an rvalue, to a `bsl::optional<TYPE>` by construction
+        //    and by assignment.  Verify the value of the result, and that
+        //    the referent has its value and has not been moved from.  Both
+        //    objects use the default allocator, so a move would be observed.
+        //    (C-1..2, C-4)
+        //
+        // 2. For the allocator-aware type, repeat with the allocator-extended
+        //    constructor, supplying the referent's allocator and then
+        //    another.  (C-3)
+        //
+        // 3. Provide a test, disabled by default, that instantiating
+        //    `bsl::optional<int&>` does not compile before C++17.  (C-5)
+        //
+        // Testing:
+        //   CONVERSION FROM AN EXPIRING OPTIONAL REFERENCE
+        //---------------------------------------------------------------------
+
+        if (verbose) {
+            printf("\nTESTING CONVERSION FROM AN EXPIRING OPTIONAL REFERENCE"
+                   "\n======================================================"
+                   "\n");
+        }
+
+#ifdef BSLSTL_OPTIONAL_TEST_STD_OPTIONAL_REFERENCE
+        typedef bsltf::MovableTestType      Plain;
+        typedef bsltf::MovableAllocTestType Alloc;
+
+        if (verbose) { printf("a type that does not allocate\n"); }
+        testCase32_convert<Plain, std::optional<Plain&> >();
+
+        if (verbose) { printf("a type that allocates\n"); }
+        testCase32_convert<Alloc, std::optional<Alloc&> >();
+        testCase32_convertWithAllocator<Alloc, std::optional<Alloc&> >();
+#else
+        if (verbose) {
+            printf("`std::optional<T&>` is not available: nothing to test\n");
+        }
+#endif
+
+//#define BSLSTL_OPTIONAL_COMPILE_FAIL_REFERENCE_TYPE
+#if defined(BSLSTL_OPTIONAL_COMPILE_FAIL_REFERENCE_TYPE)                      \
+ && !defined(BSLSTL_OPTIONAL_USES_STD_ALIASES)
+        {
+            bsl::optional<int&> mX;
+            (void) mX;
+            // this should fail to compile (`int&` is a reference type, and
+            // an optional reference is provided only from C++17)
+        }
+#endif
+      } break;
       case 31: {
         //---------------------------------------------------------------------
         // TESTING MONADIC OPERATIONS
