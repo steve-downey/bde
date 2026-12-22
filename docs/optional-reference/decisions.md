@@ -137,6 +137,27 @@ The example was written in answer.
 
 **2026-12-17.** Steve Downey ruled: settled as above.
 
+**2026-12-22.** Steve Downey proposed: allocator awareness in the BDE model is a property of owning.
+A type is allocator-aware on account of what it owns, since an allocator supplies the memory of owned objects and takes it back, and does nothing else.
+This is a proposition and not yet a ruling.
+If it is true, the decision above follows from it and no longer needs a ruling of its own.
+`bsl::optional<T>` owns a `T`, so it can be allocator-aware, and is when `T` is.
+`bsl::optional<T&>` owns nothing, so it should not be.
+The proposition gives "should not" and not "cannot": a type that owns nothing can still store an allocator, and it would be the second, unrelated one described under Why.
+It also makes this entry one question where it was two, because the only way to make `bsl::optional<T&>` allocator-aware is to make it an owner, which is the alternative rejected above.
+The premise left to defend is that `bsl::optional<T&>` stays a reference, and the example is the evidence for that.
+
+Consequences drawn from the proposition, none of them ruled on:
+
+- Owning is necessary and not sufficient.
+  `bsl::optional<int>` owns and has no allocator, and `bslma::ManagedPtr` owns and does not declare the trait.
+- A type that refers to a memory resource and owns nothing is not allocator-aware.
+  BDE already says so of the allocator itself: `UsesBslmaAllocator<bsl::allocator<T>>` is `false`.
+- An allocator is an argument of the operations that make an owner or fill one, and of none that make a reference.
+  That is the table in [allocator-under-each-operation](#allocator-under-each-operation), read by row.
+- A type with both owned and referring alternatives would be allocator-aware for the owned ones only: an `expected<T&, E>` for its `E`.
+- In [pmr-optional-relation](#pmr-optional-relation), the allocator parameter of a `basic_optional<T&, A>` has nothing to do.
+
 ## allocator-under-each-operation
 
 **Question.** Which allocator does the result of each operation have?
